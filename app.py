@@ -1,6 +1,6 @@
 from flask import Flask, jsonify, render_template, request
-from market_data import fetch_intraday, MarketDataUnavailable
-from strategy import analyze
+from market_data import fetch_intraday, fetch_history, MarketDataUnavailable
+from strategy import analyze, replay_history
 import os
 import requests
 
@@ -31,31 +31,47 @@ def api_analyze():
         return jsonify(result)
     except MarketDataUnavailable as exc:
         app.logger.warning("All intraday providers unavailable for %s: %s", symbol, exc)
-        return jsonify({
-            "error": str(exc),
-            "symbol": symbol,
-            "market_available": False
-        }), 503
-    except requests.RequestException as exc:
+        return jsonify({"error": str(exc), "symbol": symbol, "market_available": False}), 503
+    except requests.RequestException:
         app.logger.exception("Unexpected market network error for %s", symbol)
         return jsonify({
             "error": "行情网络请求失败，已停止生成交易信号，请稍后重试。",
-            "symbol": symbol,
-            "market_available": False
+            "symbol": symbol, "market_available": False
         }), 503
     except ValueError as exc:
-        return jsonify({
-            "error": str(exc),
-            "symbol": symbol,
-            "market_available": False
-        }), 400
+        return jsonify({"error": str(exc), "symbol": symbol, "market_available": False}), 400
     except Exception:
         app.logger.exception("行情分析失败")
         return jsonify({
             "error": "行情数据解析或分析失败，已停止生成交易信号，请稍后重试。",
-            "symbol": symbol,
-            "market_available": False
+            "symbol": symbol, "market_available": False
         }), 502
+
+
+@app.get("/api/history")
+def api_history():
+    symbol = request.args.get("symbol", "600519").strip()
+    try:
+        period = int(request.args.get("period", "5"))
+        qty = int(request.args.get("qty", "100"))
+        history = fetch_history(symbol, period=period, limit=1000)
+        replay = replay_history(history["bars"], qty=qty)
+        return jsonify({
+            "symbol": history["symbol"],
+            "name": history["name"],
+            "period": history["period"],
+            "source": history["source"],
+            "bars": replay["bars"],
+            "backtest": replay["backtest"],
+        })
+    except (ValueError, MarketDataUnavailable) as exc:
+        return jsonify({"error": str(exc), "symbol": symbol}), 400
+    except requests.RequestException:
+        app.logger.exception("Historical K-line request failed for %s", symbol)
+        return jsonify({"error": "历史K线获取失败，请稍后重试。"}), 503
+    except Exception:
+        app.logger.exception("Historical backtest failed for %s", symbol)
+        return jsonify({"error": "历史回测计算失败，请稍后重试。"}), 500
 
 
 @app.get("/health")
