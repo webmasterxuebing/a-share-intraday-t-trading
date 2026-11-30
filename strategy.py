@@ -72,12 +72,13 @@ def analyze(market, shares, sellable, avg_cost, max_qty):
 
 
 
-def replay_history(bars, qty=100):
-    """Mark historical +T/-T setups and replay completed opposite-signal cycles.
+def replay_history(bars, qty=100, mode="-T"):
+    """Mark historical +T/-T setups and replay completed cycles in the selected direction.
 
     Signals are evaluated at candle close; hypothetical fills use the next
     candle open. Fees, slippage, limit queues and broker execution are excluded.
     """
+    mode = mode if mode in ("+T", "-T") else "-T"
     qty = max(100, (int(qty) // 100) * 100)
     enriched = []
     session_volume = 0.0
@@ -126,7 +127,7 @@ def replay_history(bars, qty=100):
         if bar["time"][:10] != next_bar["time"][:10]:
             pending = None
             continue
-        if pending is None and bar["t_type"] in ("+T", "-T"):
+        if pending is None and bar["t_type"] == mode:
             pending = {
                 "type": bar["t_type"],
                 "entry_time": next_bar["time"],
@@ -159,6 +160,8 @@ def replay_history(bars, qty=100):
             "avg_pnl": round(total / len(trades), 2) if trades else 0,
             "qty": qty,
             "trades": trades[-50:],
-            "method": "收盘确认信号、下一根K线开盘价模拟成交；仅统计同一交易日内相反信号闭环；未计手续费、滑点、排队成交及涨跌停影响。",
+            "mode": mode,
+            "mode_label": "正T（先买后卖）" if mode == "+T" else "反T（先卖后买）",
+            "method": ("仅回测" + ("正T：低吸信号买入、后续高抛信号卖出" if mode == "+T" else "反T：高抛信号先卖出、后续低吸信号买回") + "；收盘确认信号、下一根K线开盘价模拟成交；仅统计同一交易日内完成的回转；未计手续费、滑点、排队成交及涨跌停影响。"),
         }
     }
