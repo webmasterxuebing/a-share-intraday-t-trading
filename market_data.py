@@ -216,39 +216,73 @@ def _parse_tencent_history(code, period, limit):
     prefix = "sh" if code.startswith(("5", "6", "9")) else "sz"
     tcode = prefix + code
     period_key = {1: "m1", 5: "m5", 15: "m15", 30: "m30", 60: "m60"}[period]
-    # Tencent minute candles use mkline, not fqkline (which is for day/week/month).
-    params = {"param": f"{tcode},{period_key},,,{limit}"}
-    headers = dict(HEADERS)
-    headers["Referer"] = "https://finance.qq.com/"
-    with _session() as session:
-        response = session.get(
-            "https://ifzq.gtimg.cn/appstock/app/kline/mkline",
-            params=params, headers=headers, timeout=(5, 20)
-        )
-    response.raise_for_status()
-    payload = response.json()
-    node = (payload.get("data") or {}).get(tcode) or {}
-    rows = node.get(period_key) or node.get("day") or []
-    if not rows:
-        raise ValueError("腾讯分钟K线接口未返回所选周期数据")
+    # 腾讯分钟K线最多取最近320根；正确参数格式为 code,period,,count。
+    count = max(1, min(int(limit), 320))
+    param = f"{tcode},{period_key},,{count}"
+    hosts = [
+        "https://web.ifzq.gtimg.cn",
+        "https://proxy.finance.qq.com/ifzqgtimg",
+        "https://ifzq.gtimg.cn",
+    ]
+    errors = []
+    payload = None
+    used_host = None
+    for host in hosts:
+        try:
+            headers = dict(HEADERS)
+            headers["Referer"] = "https://gu.qq.com/"
+            with _session() as session:
+                response = session.get(
+                    host + "/appstock/app/kline/mkline",
+                    params={"param": param}, headers=headers, timeout=(8, 20)
+                )
+            response.raise_for_status()
+            candidate = response.json()
+            data = candidate.get("data") if isinstance(candidate, dict) else None
+            node = data.get(tcode) if isinstance(data, dict) else None
+            rows = node.get(period_key) if isinstance(node, dict) else None
+            if isinstance(rows, list) and rows:
+                payload = candidate
+                used_host = host
+                break
+            errors.append(f"{host}: 返回中没有 data.{tcode}.{period_key} 分钟数组")
+        except Exception as exc:
+            errors.append(f"{host}: {type(exc).__name__}: {exc}")
+    if payload is None:
+        raise ValueError("腾讯分钟K线三个入口均无有效数据；" + " | ".join(errors))
+
+    node = payload["data"][tcode]
+    rows = node[period_key]
     bars = []
     for row in rows:
         if not isinstance(row, (list, tuple)) or len(row) < 6:
             continue
         try:
+            # 腾讯行结构：[时间,开,收,高,低,成交量(手/股),...,换手率基点]
+            open_price = float(row[1])
+            close_price = float(row[2])
+            high_price = float(row[3])
+            low_price = float(row[4])
+            volume = float(row[5])
+            if min(open_price, close_price, high_price, low_price) <= 0:
+                continue
             bars.append({
                 "time": str(row[0]),
-                "open": float(row[1]), "close": float(row[2]),
-                "high": float(row[3]), "low": float(row[4]),
-                "volume": float(row[5]),
-                "amount": float(row[6]) if len(row) > 6 else 0.0,
+                "open": open_price, "close": close_price,
+                "high": high_price, "low": low_price,
+                "volume": volume,
+                "amount": 0.0,
             })
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, IndexError):
             continue
     if not bars:
-        raise ValueError("腾讯分钟K线数据为空或格式无法识别")
-    return {"symbol": code, "name": code, "period": period, "bars": bars,
-            "source": "腾讯财经分钟K线（备用源，未复权）"}
+        raise ValueError(
+            f"腾讯分钟K线 {tcode} {period_key} 返回{len(rows)}行，但没有可解析的有效OHLC数据"
+        )
+    return {
+        "symbol": code, "name": code, "period": period, "bars": bars,
+        "source": f"腾讯财经分钟K线（备用源，未复权，{used_host}）"
+    }
 
 def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
     """Fetch adjusted historical OHLCV candles with Eastmoney/Tencent fallback."""
