@@ -173,20 +173,13 @@ def fetch_intraday(symbol: str):
 
 
 EASTMONEY_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+TENCENT_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 
 
-def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
-    """Fetch adjusted historical OHLCV candles for charting and signal replay."""
-    code, secid = normalize_symbol(symbol)
-    if period not in (1, 5, 15, 30, 60):
-        raise ValueError("K线周期仅支持1、5、15、30、60分钟")
-    limit = max(100, min(int(limit), 1000))
+def _parse_eastmoney_history(code, secid, period, limit):
     params = {
-        "secid": secid,
-        "klt": str(period),
-        "fqt": "1",
-        "lmt": str(limit),
-        "end": "20500101",
+        "secid": secid, "klt": str(period), "fqt": "1",
+        "lmt": str(limit), "end": "20500101",
         "fields1": "f1,f2,f3,f4,f5,f6",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
     }
@@ -197,7 +190,7 @@ def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
     response.raise_for_status()
     data = response.json().get("data")
     if not data or not data.get("klines"):
-        raise MarketDataUnavailable("历史K线接口暂未返回数据，请稍后重试")
+        raise ValueError("东方财富历史K线未返回有效数据")
     bars = []
     for line in data["klines"]:
         parts = line.split(",")
@@ -205,22 +198,84 @@ def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
             continue
         try:
             bars.append({
-                "time": parts[0],
-                "open": float(parts[1]),
-                "close": float(parts[2]),
-                "high": float(parts[3]),
-                "low": float(parts[4]),
-                "volume": float(parts[5]),
+                "time": parts[0], "open": float(parts[1]),
+                "close": float(parts[2]), "high": float(parts[3]),
+                "low": float(parts[4]), "volume": float(parts[5]),
                 "amount": float(parts[6]),
             })
         except (ValueError, TypeError):
             continue
     if not bars:
-        raise MarketDataUnavailable("历史K线数据为空或格式无法识别")
-    return {
-        "symbol": code,
-        "name": data.get("name") or code,
-        "period": period,
-        "bars": bars,
-        "source": "东方财富历史K线（前复权）",
-    }
+        raise ValueError("东方财富历史K线格式无法识别")
+    return {"symbol": code, "name": data.get("name") or code,
+            "period": period, "bars": bars,
+            "source": "东方财富历史K线（前复权）"}
+
+
+def _parse_tencent_history(code, period, limit):
+    prefix = "sh" if code.startswith(("5", "6", "9")) else "sz"
+    tcode = prefix + code
+    period_key = {1: "m1", 5: "m5", 15: "m15", 30: "m30", 60: "m60"}[period]
+    params = {"param": f"{tcode},{period_key},,,{limit},qfq"}
+    headers = dict(HEADERS)
+    headers["Referer"] = "https://gu.qq.com/"
+    with _session() as session:
+        response = session.get(
+            TENCENT_KLINE_URL, params=params, headers=headers, timeout=(5, 20)
+        )
+    response.raise_for_status()
+    payload = response.json()
+    node = (payload.get("data") or {}).get(tcode)
+    if not node:
+        raise ValueError("腾讯历史K线接口没有该股票的数据")
+    rows = node.get("qfq" + period_key) or node.get(period_key) or []
+    if not rows:
+        raise ValueError("腾讯历史K线接口未返回所选周期数据")
+    bars = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            # Tencent fqkline: time, open, close, high, low, volume, amount
+            bars.append({
+                "time": str(row[0]),
+                "open": float(row[1]), "close": float(row[2]),
+                "high": float(row[3]), "low": float(row[4]),
+                "volume": float(row[5]),
+                "amount": float(row[6]) if len(row) > 6 else 0.0,
+            })
+        except (ValueError, TypeError):
+            continue
+    if not bars:
+        raise ValueError("腾讯历史K线数据为空或格式无法识别")
+    return {"symbol": code, "name": code, "period": period, "bars": bars,
+            "source": "腾讯财经历史K线（前复权备用）"}
+
+
+def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
+    """Fetch adjusted historical OHLCV candles with Eastmoney/Tencent fallback."""
+    code, secid = normalize_symbol(symbol)
+    if period not in (1, 5, 15, 30, 60):
+        raise ValueError("K线周期仅支持1、5、15、30、60分钟")
+    limit = max(100, min(int(limit), 1000))
+    try:
+        result = _parse_eastmoney_history(code, secid, period, limit)
+        LOGGER.info("Historical K-line source=Eastmoney symbol=%s period=%s bars=%s",
+                    code, period, len(result["bars"]))
+        return result
+    except Exception as exc:
+        LOGGER.warning(
+            "Eastmoney historical K-line failed for %s period=%s: %s; trying Tencent",
+            code, period, exc
+        )
+    try:
+        result = _parse_tencent_history(code, period, limit)
+        LOGGER.info("Historical K-line source=Tencent fallback symbol=%s period=%s bars=%s",
+                    code, period, len(result["bars"]))
+        return result
+    except Exception as exc:
+        LOGGER.exception("Tencent historical K-line fallback failed for %s", code)
+        raise MarketDataUnavailable(
+            "东方财富历史K线不可用，腾讯历史K线备用源也未能获取数据；"
+            "请稍后重试。详情：" + type(exc).__name__
+        ) from exc
