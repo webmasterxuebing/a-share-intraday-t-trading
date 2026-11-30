@@ -64,11 +64,14 @@ def api_history():
             "bars": replay["bars"],
             "backtest": replay["backtest"],
         })
-    except (ValueError, MarketDataUnavailable) as exc:
+    except MarketDataUnavailable as exc:
+        app.logger.warning("Historical data sources unavailable for %s: %s", symbol, exc)
+        return jsonify({"error": str(exc), "symbol": symbol, "history_available": False}), 503
+    except ValueError as exc:
         return jsonify({"error": str(exc), "symbol": symbol}), 400
     except requests.RequestException:
         app.logger.exception("Historical K-line request failed for %s", symbol)
-        return jsonify({"error": "历史K线获取失败，请稍后重试。"}), 503
+        return jsonify({"error": "历史K线数据源连接失败，已尝试备用源，请稍后重试。", "symbol": symbol}), 503
     except Exception:
         app.logger.exception("Historical backtest failed for %s", symbol)
         return jsonify({"error": "历史回测计算失败，请稍后重试。"}), 500
