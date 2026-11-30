@@ -2,6 +2,7 @@ from flask import Flask, jsonify, render_template, request
 from market_data import fetch_intraday
 from strategy import analyze
 import os
+import requests
 
 app = Flask(__name__)
 
@@ -26,8 +27,26 @@ def api_analyze():
         result = analyze(market, shares, sellable, avg_cost, max_qty)
         result["refresh_seconds"] = interval
         return jsonify(result)
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else "未知"
+        return jsonify({
+            "error": f"东方财富行情接口暂时不可用（HTTP {status}），已停止生成交易信号，请稍后重试。",
+            "symbol": symbol,
+            "market_available": False
+        }), 503
+    except requests.RequestException:
+        return jsonify({
+            "error": "连接东方财富行情接口失败，已停止生成交易信号，请稍后重试。",
+            "symbol": symbol,
+            "market_available": False
+        }), 503
     except Exception as exc:
-        return jsonify({"error": str(exc), "symbol": symbol}), 502
+        app.logger.exception("行情分析失败")
+        return jsonify({
+            "error": "行情数据解析或分析失败，已停止生成交易信号，请稍后重试。",
+            "symbol": symbol,
+            "market_available": False
+        }), 502
 
 @app.get("/health")
 def health():
