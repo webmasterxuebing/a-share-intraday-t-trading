@@ -45,7 +45,7 @@ def analyze(market, shares, sellable, avg_cost, max_qty):
     elif buy_score >= 2 and sell_qty >= 100:
         signal = "观察低吸"
         t_type = "+T"
-        t_label = "+T 正T"
+        t_label = "T 正T"
         action = "正T：先分批低吸，待价格反弹后再卖出等量的原有可卖底仓；买入的新股当日不能卖出。"
         suggested = qty
     else:
