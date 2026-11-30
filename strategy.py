@@ -73,41 +73,59 @@ def analyze(market, shares, sellable, avg_cost, max_qty):
 
 
 def replay_history(bars, qty=100, mode="-T"):
-    """Mark historical +T/-T setups and replay completed cycles in the selected direction.
+    """Replay same-session T cycles using contrarian low-buy/high-sell signals.
 
-    Signals are evaluated at candle close; hypothetical fills use the next
-    candle open. Fees, slippage, limit queues and broker execution are excluded.
+    Signals are confirmed at candle close and filled at the next candle open.
     """
     mode = mode if mode in ("+T", "-T") else "-T"
     qty = max(100, (int(qty) // 100) * 100)
     enriched = []
     session_volume = 0.0
-    session_amount = 0.0
+    session_turnover = 0.0
+    session_bars = []
     current_day = None
 
     for i, bar in enumerate(bars):
-        day = bar["time"][:10]
+        day = str(bar["time"])[:10]
         if day != current_day:
             current_day = day
             session_volume = 0.0
-            session_amount = 0.0
-        session_volume += max(0.0, bar["volume"])
-        session_amount += max(0.0, bar["amount"])
-        # Eastmoney intraday volume is normally in lots (100 shares).
-        vwap = session_amount / (session_volume * 100) if session_volume > 0 else bar["close"]
-        start = max(0, i - 5)
-        momentum = (bar["close"] / bars[start]["close"] - 1) * 100 if bars[start]["close"] else 0
-        recent_volumes = [x["volume"] for x in bars[max(0, i - 10):i]]
-        avg_volume = sum(recent_volumes) / len(recent_volumes) if recent_volumes else 0
-        volume_ratio = bar["volume"] / avg_volume if avg_volume > 0 else 1.0
-        deviation = (bar["close"] / vwap - 1) * 100 if vwap else 0
+            session_turnover = 0.0
+            session_bars = []
 
-        sell_score = int(deviation >= 0.45) + int(momentum <= -0.15)
-        buy_score = int(deviation <= -0.45) + int(momentum >= 0.15)
-        if i > 0 and volume_ratio >= 1.25 and bar["close"] < bars[i - 1]["close"]:
-            sell_score += 1
-        if i > 0 and volume_ratio >= 1.15 and bar["close"] > bars[i - 1]["close"]:
+        volume = max(0.0, float(bar.get("volume") or 0))
+        amount = max(0.0, float(bar.get("amount") or 0))
+        typical_price = (
+            float(bar["high"]) + float(bar["low"]) + float(bar["close"])
+        ) / 3.0
+
+        # Eastmoney amount is yuan while volume is lots; Tencent fallback
+        # may not provide amount at all. In that case use typical-price x volume
+        # as a consistent volume-weighted VWAP proxy instead of close == VWAP.
+        bar_turnover = amount / 100.0 if amount > 0 else typical_price * volume
+        session_volume += volume
+        session_turnover += bar_turnover
+        vwap = session_turnover / session_volume if session_volume > 0 else typical_price
+
+        session_bars.append(bar)
+        momentum_start = session_bars[max(0, len(session_bars) - 6)]
+        momentum = (
+            (float(bar["close"]) / float(momentum_start["close"]) - 1) * 100
+            if float(momentum_start["close"]) else 0.0
+        )
+        prior_volumes = [max(0.0, float(x.get("volume") or 0))
+                         for x in session_bars[-11:-1]]
+        avg_volume = sum(prior_volumes) / len(prior_volumes) if prior_volumes else 0.0
+        volume_ratio = volume / avg_volume if avg_volume > 0 else 1.0
+        deviation = (float(bar["close"]) / vwap - 1) * 100 if vwap else 0.0
+
+        # T: buy weakness near/below VWAP; -T: sell strength above VWAP.
+        buy_score = int(deviation <= -0.35) + int(momentum <= -0.15)
+        sell_score = int(deviation >= 0.35) + int(momentum >= 0.15)
+        if volume_ratio >= 1.15 and float(bar["close"]) > float(bar["open"]):
             buy_score += 1
+        if volume_ratio >= 1.15 and float(bar["close"]) < float(bar["open"]):
+            sell_score += 1
 
         t_type = "-T" if sell_score >= 2 else "+T" if buy_score >= 2 else "WAIT"
         enriched.append({
@@ -119,24 +137,30 @@ def replay_history(bars, qty=100, mode="-T"):
             "t_type": t_type,
         })
 
-    # Replay only completed same-session cycles. Signal at close -> next bar open.
+    # Only completed same-day cycles count. Each signal is filled next bar open.
     trades = []
     pending = None
     for i, bar in enumerate(enriched[:-1]):
         next_bar = enriched[i + 1]
-        if bar["time"][:10] != next_bar["time"][:10]:
+        if str(bar["time"])[:10] != str(next_bar["time"])[:10]:
             pending = None
             continue
-        if pending is None and bar["t_type"] == mode:
-            pending = {
-                "type": bar["t_type"],
-                "entry_time": next_bar["time"],
-                "entry_price": next_bar["open"],
-            }
-        elif pending is not None and bar["t_type"] in ("+T", "-T") and bar["t_type"] != pending["type"]:
-            exit_price = next_bar["open"]
-            pnl = ((exit_price - pending["entry_price"]) if pending["type"] == "+T"
-                   else (pending["entry_price"] - exit_price)) * qty
+
+        if pending is None:
+            if bar["t_type"] == mode:
+                pending = {
+                    "type": bar["t_type"],
+                    "entry_time": next_bar["time"],
+                    "entry_price": float(next_bar["open"]),
+                }
+            continue
+
+        if bar["t_type"] in ("+T", "-T") and bar["t_type"] != pending["type"]:
+            exit_price = float(next_bar["open"])
+            pnl = (
+                (exit_price - pending["entry_price"]) if pending["type"] == "+T"
+                else (pending["entry_price"] - exit_price)
+            ) * qty
             trades.append({
                 "type": pending["type"],
                 "entry_time": pending["entry_time"],
@@ -150,6 +174,8 @@ def replay_history(bars, qty=100, mode="-T"):
 
     total = round(sum(t["pnl"] for t in trades), 2)
     wins = sum(1 for t in trades if t["pnl"] > 0)
+    buy_signals = sum(1 for b in enriched if b["t_type"] == "+T")
+    sell_signals = sum(1 for b in enriched if b["t_type"] == "-T")
     return {
         "bars": enriched,
         "backtest": {
@@ -161,7 +187,14 @@ def replay_history(bars, qty=100, mode="-T"):
             "qty": qty,
             "trades": trades[-50:],
             "mode": mode,
-            "mode_label": "正T（先买后卖）" if mode == "+T" else "反T（先卖后买）",
-            "method": ("仅回测" + ("正T：低吸信号买入、后续高抛信号卖出" if mode == "+T" else "反T：高抛信号先卖出、后续低吸信号买回") + "；收盘确认信号、下一根K线开盘价模拟成交；仅统计同一交易日内完成的回转；未计手续费、滑点、排队成交及涨跌停影响。"),
+            "mode_label": "T→-T（先买后卖）" if mode == "+T" else "-T→T（先卖后买）",
+            "buy_signals": buy_signals,
+            "sell_signals": sell_signals,
+            "method": (
+                "T→-T：低位/弱势信号先买入，后续高位/强势信号卖出；"
+                "或 -T→T：高位/强势信号先卖出，后续低位/弱势信号买回。"
+                "收盘确认信号、下一根K线开盘价模拟成交；仅统计同一交易日内完成的回转；"
+                "缺少成交额时以典型价格×成交量估算VWAP；未计手续费、滑点、排队成交及涨跌停影响。"
+            ),
         }
     }
