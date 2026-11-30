@@ -216,27 +216,26 @@ def _parse_tencent_history(code, period, limit):
     prefix = "sh" if code.startswith(("5", "6", "9")) else "sz"
     tcode = prefix + code
     period_key = {1: "m1", 5: "m5", 15: "m15", 30: "m30", 60: "m60"}[period]
-    params = {"param": f"{tcode},{period_key},,,{limit},qfq"}
+    # Tencent minute candles use mkline, not fqkline (which is for day/week/month).
+    params = {"param": f"{tcode},{period_key},,,{limit}"}
     headers = dict(HEADERS)
-    headers["Referer"] = "https://gu.qq.com/"
+    headers["Referer"] = "https://finance.qq.com/"
     with _session() as session:
         response = session.get(
-            TENCENT_KLINE_URL, params=params, headers=headers, timeout=(5, 20)
+            "https://ifzq.gtimg.cn/appstock/app/kline/mkline",
+            params=params, headers=headers, timeout=(5, 20)
         )
     response.raise_for_status()
     payload = response.json()
-    node = (payload.get("data") or {}).get(tcode)
-    if not node:
-        raise ValueError("腾讯历史K线接口没有该股票的数据")
-    rows = node.get("qfq" + period_key) or node.get(period_key) or []
+    node = (payload.get("data") or {}).get(tcode) or {}
+    rows = node.get(period_key) or node.get("day") or []
     if not rows:
-        raise ValueError("腾讯历史K线接口未返回所选周期数据")
+        raise ValueError("腾讯分钟K线接口未返回所选周期数据")
     bars = []
     for row in rows:
         if not isinstance(row, (list, tuple)) or len(row) < 6:
             continue
         try:
-            # Tencent fqkline: time, open, close, high, low, volume, amount
             bars.append({
                 "time": str(row[0]),
                 "open": float(row[1]), "close": float(row[2]),
@@ -247,10 +246,9 @@ def _parse_tencent_history(code, period, limit):
         except (ValueError, TypeError):
             continue
     if not bars:
-        raise ValueError("腾讯历史K线数据为空或格式无法识别")
+        raise ValueError("腾讯分钟K线数据为空或格式无法识别")
     return {"symbol": code, "name": code, "period": period, "bars": bars,
-            "source": "腾讯财经历史K线（前复权备用）"}
-
+            "source": "腾讯财经分钟K线（备用源，未复权）"}
 
 def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
     """Fetch adjusted historical OHLCV candles with Eastmoney/Tencent fallback."""
