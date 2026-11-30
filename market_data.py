@@ -35,14 +35,9 @@ class MarketDataUnavailable(Exception):
 
 def _session():
     retry = Retry(
-        total=1,
-        connect=1,
-        read=1,
-        status=1,
-        backoff_factor=0.4,
+        total=1, connect=1, read=1, status=1, backoff_factor=0.4,
         status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=frozenset(["GET"]),
-        raise_on_status=False,
+        allowed_methods=frozenset(["GET"]), raise_on_status=False,
     )
     session = requests.Session()
     session.mount("https://", HTTPAdapter(max_retries=retry))
@@ -64,15 +59,11 @@ def _parse_eastmoney(code, secid):
         "secid": secid, "ndays": "1", "iscr": "0"
     }
     with _session() as session:
-        response = session.get(
-            EASTMONEY_URL, params=params, headers=HEADERS, timeout=(5, 12)
-        )
+        response = session.get(EASTMONEY_URL, params=params, headers=HEADERS, timeout=(5, 12))
     response.raise_for_status()
-    payload = response.json()
-    data = payload.get("data")
+    data = response.json().get("data")
     if not data or not data.get("trends"):
         raise ValueError("东方财富未返回有效分时数据")
-
     points = []
     for line in data["trends"]:
         parts = line.split(",")
@@ -80,10 +71,8 @@ def _parse_eastmoney(code, secid):
             continue
         try:
             points.append({
-                "time": parts[0][-8:],
-                "price": float(parts[1]),
-                "avg": float(parts[2]),
-                "volume": float(parts[3])
+                "time": parts[0][-8:], "price": float(parts[1]),
+                "avg": float(parts[2]), "volume": float(parts[3])
             })
         except (ValueError, TypeError):
             continue
@@ -91,93 +80,69 @@ def _parse_eastmoney(code, secid):
         raise ValueError("东方财富分时数据为空或格式发生变化")
     latest = points[-1]
     return {
-        "symbol": code,
-        "name": data.get("name") or code,
-        "price": latest["price"],
-        "avg_price": latest["avg"],
+        "symbol": code, "name": data.get("name") or code,
+        "price": latest["price"], "avg_price": latest["avg"],
         "previous_price": points[-2]["price"] if len(points) > 1 else latest["price"],
-        "points": points,
-        "source": "东方财富",
-        "updated_at": latest["time"]
+        "points": points, "source": "东方财富", "updated_at": latest["time"]
     }
 
 
 def _parse_tencent(code):
-    # Tencent's minute endpoint expects sh/sz-prefixed symbols.
     prefix = "sh" if code.startswith(("5", "6", "9")) else "sz"
     tcode = prefix + code
     params = {"_var": "min_data_" + tcode, "code": tcode}
     headers = dict(HEADERS)
     headers["Referer"] = "https://gu.qq.com/"
     with _session() as session:
-        response = session.get(
-            TENCENT_URL, params=params, headers=headers, timeout=(5, 12)
-        )
+        response = session.get(TENCENT_URL, params=params, headers=headers, timeout=(5, 12))
     response.raise_for_status()
-
     body = response.text.strip()
-    # Endpoint may return JSONP-style assignment: min_data_sh600519={...};
     if "=" in body and not body.lstrip().startswith("{"):
         body = body.split("=", 1)[1].strip()
-    body = body.rstrip(";").strip()
-    payload = json.loads(body)
+    payload = json.loads(body.rstrip(";").strip())
     if payload.get("code") != 0:
         raise ValueError("腾讯分时接口返回非成功状态")
     node = (payload.get("data") or {}).get(tcode)
     if not node:
         raise ValueError("腾讯分时接口没有该股票的数据")
-
     raw_rows = (node.get("data") or {}).get("data") or []
     quote = (node.get("qt") or {}).get(tcode) or []
     if not raw_rows:
         raise ValueError("腾讯分时数据为空")
-
     name = quote[1] if len(quote) > 1 and quote[1] else code
+
     points = []
     previous_cumulative_volume = 0.0
-    cumulative_turnover = 0.0
     cumulative_volume = 0.0
-
+    cumulative_turnover = 0.0
     for row in raw_rows:
         parts = row.split()
         if len(parts) < 3:
             continue
         try:
-            time_text = parts[0]
-            price = float(parts[1])
-            cumulative_volume_now = float(parts[2])
+            time_text, price, cumulative_volume_now = parts[0], float(parts[1]), float(parts[2])
         except (ValueError, TypeError):
             continue
         if price <= 0:
             continue
-
-        # Tencent minute rows contain cumulative volume. Convert it to per-minute
-        # volume; volume units cancel when computing the volume-weighted average.
         delta_volume = max(0.0, cumulative_volume_now - previous_cumulative_volume)
         previous_cumulative_volume = cumulative_volume_now
-        if delta_volume > 0:
+        if delta_volume:
             cumulative_volume += delta_volume
             cumulative_turnover += price * delta_volume
         average = cumulative_turnover / cumulative_volume if cumulative_volume else price
-
         points.append({
-            "time": time_text[-5:],
-            "price": price,
-            "avg": average,
-            "volume": delta_volume
+            "time": time_text[-5:], "price": price,
+            "avg": average, "volume": delta_volume
         })
-
     if not points:
         raise ValueError("腾讯分时数据无法解析")
     latest = points[-1]
     return {
-        "symbol": code,
-        "name": name,
-        "price": latest["price"],
+        "symbol": code, "name": name, "price": latest["price"],
         "avg_price": latest["avg"],
         "previous_price": points[-2]["price"] if len(points) > 1 else latest["price"],
-        "points": points,
-        "source": "腾讯财经（东方财富备用）",
+        "points": points, "source": "腾讯财经（东方财富备用）",
         "updated_at": latest["time"]
     }
 
@@ -188,20 +153,20 @@ def fetch_intraday(symbol: str):
         result = _parse_eastmoney(code, secid)
         LOGGER.info("Intraday source=Eastmoney symbol=%s", code)
         return result
-    except Exception as eastmoney_error:
+    except Exception as exc:
+        eastmoney_error_type = type(exc).__name__
         LOGGER.warning(
-            "Eastmoney intraday failed for %s: %s; trying Tencent fallback",
-            code, eastmoney_error
+            "Eastmoney intraday failed for %s: %s; trying Tencent fallback", code, exc
         )
 
     try:
         result = _parse_tencent(code)
         LOGGER.info("Intraday source=Tencent fallback symbol=%s", code)
         return result
-    except Exception as tencent_error:
+    except Exception as exc:
+        tencent_error_type = type(exc).__name__
         LOGGER.exception("Tencent fallback failed for %s", code)
         raise MarketDataUnavailable(
             "东方财富和腾讯行情源均不可用；已停止生成交易信号。"
-            f" 东方财富：{type(eastmoney_error).__name__}；"
-            f" 腾讯：{type(tencent_error).__name__}。请稍后重试。"
-        ) from tencent_error
+            f" 东方财富：{eastmoney_error_type}；腾讯：{tencent_error_type}。请稍后重试。"
+        ) from exc
