@@ -35,7 +35,7 @@ def fetch_intraday(symbol: str):
                 "time": parts[0][-8:],
                 "price": float(parts[1]),
                 "avg": float(parts[2]),
-                "volume": float(parts[5])
+                "volume": float(parts[3])
             })
         except (ValueError, TypeError):
             continue
