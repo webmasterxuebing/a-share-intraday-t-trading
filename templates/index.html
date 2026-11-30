@@ -22,7 +22,7 @@
 <div class="stat"><div class="muted">量能比</div><div class="big" id="vol">--</div></div>
 <div class="stat"><div class="muted">建议数量</div><div class="big" id="qty">--</div></div>
 </div><p class="muted" id="meta"></p></section>
-<section class="panel"><div class="top"><div><h3>历史K线与做T信号回放</h3><div class="muted">鼠标移到K线上，查看该根K线收盘后是否出现 +T / -T 信号</div></div><div style="display:flex;gap:8px;align-items:center"><select id="period" style="width:auto"><option value="5">5分钟</option><option value="15">15分钟</option><option value="30">30分钟</option><option value="60">60分钟</option></select><select id="backtestMode" style="width:auto" title="选择历史回测方向"><option value="-T" selected>-T 反T回测</option><option value="+T">+T 正T回测</option></select><button id="historyBtn">加载历史回测</button></div></div>
+<section class="panel"><div class="top"><div><h3>历史K线与做T信号回放</h3><div class="muted">鼠标移到K线上，查看该根K线收盘后是否出现 +T / -T 信号</div></div><div style="display:flex;gap:8px;align-items:center"><select id="period" style="width:auto"><option value="5">5分钟</option><option value="15">15分钟</option><option value="30">30分钟</option><option value="60">60分钟</option></select><select id="backtestMode" style="width:auto" title="选择历史回转信号顺序"><option value="+T">+T 到 -T（先买后卖）</option><option value="-T" selected>-T 到 +T（先卖后买）</option></select><button id="historyBtn">加载历史回测</button></div></div>
 <div class="legend"><span>🟩 +T 正T观察点</span><span>🟥 -T 反T观察点</span><span>🔵 EMA9</span><span>🟠 EMA20</span><span>🟣 EMA50</span><span>🟡 VWAP</span><span>下方：成交量 / RSI(14)</span></div>
 <div class="chartwrap"><canvas id="kchart" class="kchart"></canvas><div id="tooltip" class="tooltip"></div></div>
 <div class="summary">
