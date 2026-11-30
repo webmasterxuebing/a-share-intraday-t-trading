@@ -1,14 +1,16 @@
 from flask import Flask, jsonify, render_template, request
-from market_data import fetch_intraday
+from market_data import fetch_intraday, MarketDataUnavailable
 from strategy import analyze
 import os
 import requests
 
 app = Flask(__name__)
 
+
 @app.get("/")
 def index():
     return render_template("index.html")
+
 
 @app.get("/api/analyze")
 def api_analyze():
@@ -27,20 +29,27 @@ def api_analyze():
         result = analyze(market, shares, sellable, avg_cost, max_qty)
         result["refresh_seconds"] = interval
         return jsonify(result)
-    except requests.HTTPError as exc:
-        status = exc.response.status_code if exc.response is not None else "未知"
+    except MarketDataUnavailable as exc:
+        app.logger.warning("All intraday providers unavailable for %s: %s", symbol, exc)
         return jsonify({
-            "error": f"东方财富行情接口暂时不可用（HTTP {status}），已停止生成交易信号，请稍后重试。",
+            "error": str(exc),
             "symbol": symbol,
             "market_available": False
         }), 503
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        app.logger.exception("Unexpected market network error for %s", symbol)
         return jsonify({
-            "error": "连接东方财富行情接口失败，已停止生成交易信号，请稍后重试。",
+            "error": "行情网络请求失败，已停止生成交易信号，请稍后重试。",
             "symbol": symbol,
             "market_available": False
         }), 503
-    except Exception as exc:
+    except ValueError as exc:
+        return jsonify({
+            "error": str(exc),
+            "symbol": symbol,
+            "market_available": False
+        }), 400
+    except Exception:
         app.logger.exception("行情分析失败")
         return jsonify({
             "error": "行情数据解析或分析失败，已停止生成交易信号，请稍后重试。",
@@ -48,9 +57,11 @@ def api_analyze():
             "market_available": False
         }), 502
 
+
 @app.get("/health")
 def health():
     return jsonify({"status": "ok"})
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
