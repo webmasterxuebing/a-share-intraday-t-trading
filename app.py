@@ -54,8 +54,11 @@ def api_history():
     try:
         period = int(request.args.get("period", "5"))
         qty = int(request.args.get("qty", "100"))
+        mode = request.args.get("mode", "-T").strip()
+        if mode not in ("+T", "-T"):
+            return jsonify({"error": "回测方向仅支持 +T 或 -T"}), 400
         history = fetch_history(symbol, period=period, limit=1000)
-        replay = replay_history(history["bars"], qty=qty)
+        replay = replay_history(history["bars"], qty=qty, mode=mode)
         return jsonify({
             "symbol": history["symbol"],
             "name": history["name"],
