@@ -170,3 +170,57 @@ def fetch_intraday(symbol: str):
             "东方财富和腾讯行情源均不可用；已停止生成交易信号。"
             f" 东方财富：{eastmoney_error_type}；腾讯：{tencent_error_type}。请稍后重试。"
         ) from exc
+
+
+EASTMONEY_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+
+
+def fetch_history(symbol: str, period: int = 5, limit: int = 1000):
+    """Fetch adjusted historical OHLCV candles for charting and signal replay."""
+    code, secid = normalize_symbol(symbol)
+    if period not in (1, 5, 15, 30, 60):
+        raise ValueError("K线周期仅支持1、5、15、30、60分钟")
+    limit = max(100, min(int(limit), 1000))
+    params = {
+        "secid": secid,
+        "klt": str(period),
+        "fqt": "1",
+        "lmt": str(limit),
+        "end": "20500101",
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+    }
+    with _session() as session:
+        response = session.get(
+            EASTMONEY_KLINE_URL, params=params, headers=HEADERS, timeout=(5, 20)
+        )
+    response.raise_for_status()
+    data = response.json().get("data")
+    if not data or not data.get("klines"):
+        raise MarketDataUnavailable("历史K线接口暂未返回数据，请稍后重试")
+    bars = []
+    for line in data["klines"]:
+        parts = line.split(",")
+        if len(parts) < 7:
+            continue
+        try:
+            bars.append({
+                "time": parts[0],
+                "open": float(parts[1]),
+                "close": float(parts[2]),
+                "high": float(parts[3]),
+                "low": float(parts[4]),
+                "volume": float(parts[5]),
+                "amount": float(parts[6]),
+            })
+        except (ValueError, TypeError):
+            continue
+    if not bars:
+        raise MarketDataUnavailable("历史K线数据为空或格式无法识别")
+    return {
+        "symbol": code,
+        "name": data.get("name") or code,
+        "period": period,
+        "bars": bars,
+        "source": "东方财富历史K线（前复权）",
+    }
