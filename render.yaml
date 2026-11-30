@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: a-share-intraday-t-trading
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
